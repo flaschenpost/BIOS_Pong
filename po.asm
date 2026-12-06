@@ -7,6 +7,7 @@ bits 16
 %define HEIGHT 200
 %define BSIZE 5
 
+
 struc Rect
     .x:     resw 1
     .y:     resw 1
@@ -19,6 +20,16 @@ struc Rect
     .xmax:  resw 1
     .ymax:  resw 1
 endstruc
+
+struc Move
+    .none: resw 1
+    .plus: resw 1
+    .minus: resw 1
+endstruc
+
+%define MOVE_NONE Move.none
+%define MOVE_PLUS Move.plus
+%define MOVE_MINUS Move.minus
 
 start:
     call serial_init
@@ -84,12 +95,10 @@ start:
     mov word [playerA + Rect.xmax], 320-WIDTH
     mov word [playerA + Rect.ymax], 200-HEIGHT
 
-    mov ax, .plus
-    mov bx, .minus
     mov word [ball + Rect.x], 260
     mov word [ball + Rect.y], 50
-    mov word [ball + Rect.updx], ax
-    mov word [ball + Rect.updy], bx
+    mov word [ball + Rect.updx], Move.plus
+    mov word [ball + Rect.updy], Move.plus
     mov byte [ball + Rect.sizex], BSIZE
     mov byte [ball + Rect.sizey], BSIZE
     mov word [ball + Rect.xmin], WIDTH + STEP
@@ -99,14 +108,17 @@ start:
 
     mov cx, 55800
 
+    mov ax, .nooperation
+    mov word [action + Move.none], .nooperation
+    mov word [action + Move.plus], .plus
+    mov word [action + Move.minus], .minus
     mov ax, [ticks_20ms]
 
 .play:
     hlt                         ; CPU schläft stromsparend bis zum nächsten Interrupt
     cmp  ax, [ticks_20ms]
     jge   .play                  ; Falls ein anderer IRQ (z.B. Tastatur) geweckt hat, weiter warten
-    push cx
-    mov  ax, [ticks_20ms]
+    inc ax
     push ax
 
     mov bx, playerA
@@ -121,26 +133,32 @@ start:
     mov al, 0
     call .plot
 
+    mov bx, [ball + Rect.updx]
+    mov ax, [action + bx]
     mov bx, ball
-    mov ax, [ball + Rect.updx]
     call ax
+    test ax,ax
+    jz .noborderx
+    ; todo Randcheck
     mov [ball + Rect.updx], ax
+.noborderx:
 
+    mov bx, [ball + Rect.updy]
+    mov ax, [action + bx]
     mov bx, ball
     add bx, 2
-    mov ax, [ball + Rect.updy]
     call ax
+    test ax,ax
+    jz .nobordery
     mov [ball + Rect.updy], ax
+.nobordery:
 
     mov bx, ball
     mov al, 14
     call .plot
 
-
     pop ax
-    pop cx
-    dec cx
-    jnz .play
+    jmp .play
 
 .theend:
     hlt
@@ -160,6 +178,9 @@ start:
     jnz .ploop
     ret
 
+.nooperation:
+    xor ax, ax
+    ret
 ; bx: rect
 .plus: 
     mov ax, [bx + Rect.x]
@@ -168,10 +189,10 @@ start:
     jge .switchminus
     ; sub ax, STEP
     mov [bx + Rect.x], ax
-    mov ax, .plus
+    mov ax, MOVE_NONE
     ret
 .switchminus:
-    mov ax, .minus
+    mov ax, MOVE_MINUS
     ret
 
 .minus: 
@@ -180,10 +201,10 @@ start:
     jb .switchplus
     sub ax, STEP
     mov [bx + Rect.x], ax
-    mov ax, .minus
+    mov ax, MOVE_NONE
     ret
 .switchplus:
-    mov ax, .plus
+    mov ax, MOVE_PLUS
     ret
 
 ; --- 2. Interrupt Service Routine (wird alle 20 ms aufgerufen) ---
@@ -197,46 +218,9 @@ pit_isr:
     pop  ax
     iret
 
-    ; --- Einmalig beim Start aufrufen ---
 serial_init:
-    mov dx, COM1 + 1
-    xor al, al
-    out dx, al              ; Alle UART-Interrupts deaktivieren
-
-    mov dx, COM1 + 3
-    mov al, 0x80
-    out dx, al              ; DLAB (Divisor Latch Access Bit) aktivieren
-
-    mov dx, COM1 + 0
-    mov al, 0x03            ; Baudrate: 38400 Baud (Teiler = 3; 0x01 wäre 115200)
-    out dx, al
-    mov dx, COM1 + 1
-    xor al, al
-    out dx, al
-
-    mov dx, COM1 + 3
-    mov al, 0x03            ; 8 Bits, keine Parität, 1 Stopp-Bit (8N1), DLAB aus
-    out dx, al
-
-    mov dx, COM1 + 2
-    mov al, 0xC7            ; FIFO aktivieren & leeren
-    out dx, al
     ret
-
-; --- Einzelnes Zeichen in AL ausgeben ---
-serial_putc:
-    push ax
-    push dx
-    mov ah, al              ; Zeichen in AH retten
-
-    mov dx, COM1            ; Datenregister (0x3F8)
-    mov al, ah
-    out dx, al              ; Zeichen senden
-
-    pop dx
-    pop ax
-    ret
-
+; %include "serial.inc"
 poweroff:
 
 mov dx, 0x604
@@ -254,6 +238,7 @@ absolute 0x7E00             ; nur Adressen, keine Bytes im Image
 playerA : resb Rect_size
 playerB : resb Rect_size
 ball    : resb Rect_size 
+action  : resb Move_size
 key     : resw 1
 ticks_20ms : resw 1
 old_int08 :  resw 1
