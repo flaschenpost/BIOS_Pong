@@ -4,7 +4,7 @@ bits 16
 %define COM1 0x3F8
 %define STEP 2
 %define WIDTH 4
-%define HEIGHT 20
+%define HEIGHT 40
 %define BSIZE 5
 
 %define K_RSHIFT 1
@@ -36,6 +36,20 @@ endstruc
 start:
     jmp 0x0000:.go          ; normalisiert CS (falls das BIOS 07C0:0000 nutzt)
 .go:
+
+    mov bx, disk_dap
+    mov byte [bx], 10h
+    mov byte [bx+1], 0
+    mov word [bx+2], 0x4
+    mov word [bx+4], 0x7E00
+    mov word [bx+6], 0x0000
+    mov dword [bx+8], 0x00000001
+    mov word [bx+12], 0x0000
+    mov word [bx+14], 0x0000
+    mov si, bx
+    mov ah, 42h
+    int 13h
+
     cli
     ; Alten INT 08h Handler sichern (liegt an 0000:0020h)
     xor  ax, ax
@@ -71,18 +85,6 @@ start:
     sti
     cld
 
-    mov bx, disk_dap
-    mov byte [bx], 10h
-    mov byte [bx+1], 0
-    mov word [bx+2], 0x1
-    mov word [bx+4], 0x7E00
-    mov word [bx+6], 0x0000
-    mov dword [bx+8], 0x00000001
-    mov word [bx+12], 0x0000
-    mov word [bx+14], 0x0000
-    mov si, bx
-    mov ah, 42h
-    int 13h
 
     call serial_init
     mov al, 'Y'
@@ -161,39 +163,46 @@ theProgram:
 
     call move_players
 
-    ;mov bx, playerA
-    ;mov al, 4
-    ;call plot
+    call move_ball
 
-    mov bx, ball
-    mov al, 0
-    call plot
+    test al, al
+    jz .nocheck
+    ; 2 = left clash
+    cmp al, 2
+    je .leftcheck
 
-    movzx bx, byte [ballx]
-    and bx, 7
-    mov ax, [action + bx]
-    mov bx, ball
-    call ax
-    test ax,ax
-    jz .noborderx
-    ; todo Randcheck
-    mov byte [ballx], al
+    ; 4 = right clash
+    mov ax, [playerB+Rect.y]
+    mov bx, [ball + Rect.y]
 
-.noborderx:
-    movzx bx, byte [bally]
-    and bx, 7
-    mov ax, [action + bx]
-    mov bx, ball
-    add bx, 2
-    call ax
-    test ax,ax
-    jz .nobordery
-    mov  byte[bally], al
-.nobordery:
+    add ax, HEIGHT
+    cmp bx, ax
+    ja .clash1
+    sub ax, HEIGHT
 
-    mov bx, ball
-    mov al, 14
-    call plot
+    add bx, BSIZE
+    cmp ax, bx
+    ja .clash2
+    jmp .nocheck
+
+  .clash1:
+    mov al, 'Q'
+    call serial_putc
+    mov al, '1'
+    call serial_putc
+    jmp .nocheck
+
+  .clash2:
+    mov al, 'Q'
+    call serial_putc
+    mov al, '2'
+    call serial_putc
+    jmp .nocheck
+
+    .leftcheck:
+
+    call serial_putc
+  .nocheck:
 
     pop ax
     jmp .play
@@ -322,9 +331,43 @@ move_players:
   .nop2:
   ret
 
+move_ball:
+    mov bx, ball
+    mov al, 0
+    call plot
+
+    movzx bx, byte [bally]
+    and bx, 7
+    mov ax, [action + bx]
+    mov bx, ball
+    add bx, 2
+    call ax
+    test ax,ax
+    jz .nobordery
+    ; todo Randcheck
+    mov byte [bally], al
+
+  .nobordery:
+    movzx bx, byte [ballx]
+    and bx, 7
+    mov ax, [action + bx]
+    mov bx, ball
+    call ax
+    test ax,ax
+    jz .noborderx
+    mov  byte[ballx], al
+  .noborderx:
+
+    push ax
+    mov bx, ball
+    mov al, 14
+    call plot
+    pop ax
+    ret
+
 %include "serial.inc"
 
-times 1024-($-$$) db 0
+times 2048-($-$$) db 0
 absolute 0x8A00             ; nur Adressen, keine Bytes im Image
 playerA : resb Rect_size
 playerB : resb Rect_size
@@ -337,4 +380,6 @@ ballx : resb 1
 bally : resb 1
 p1dir : resb 1
 p2dir : resb 1
+lostA : resb 1
+lostB : resb 1
 disk_dap : resb 16
