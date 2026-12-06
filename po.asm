@@ -2,9 +2,9 @@ org 0x7C00
 bits 16
 
 %define COM1 0x3F8
-%define STEP 1
+%define STEP 2
 %define WIDTH 4
-%define HEIGHT 16
+%define HEIGHT 20
 %define BSIZE 5
 
 %define K_RSHIFT 1
@@ -34,11 +34,8 @@ endstruc
 %define MOVE_MINUS Move.minus
 
 start:
-    ; call serial_init
     jmp 0x0000:.go          ; normalisiert CS (falls das BIOS 07C0:0000 nutzt)
 .go:
-
-
     cli
     ; Alten INT 08h Handler sichern (liegt an 0000:0020h)
     xor  ax, ax
@@ -55,7 +52,8 @@ start:
     ; PIT Kanal 0 auf Mode 2 (Rate Generator / Periodisch), Low/High Byte
     mov  al, 00110100b          ; Kanal 0, Access lo/hi, Mode 2, Binary
     out  0x43, al
-    mov  ax, 11932              ; 1193182 / 50 Hz = 10 ms
+    ;mov  ax, 11932              ; 1193182 / 50 Hz = 10 ms
+    mov  ax, 23864              ; 1193182 / 50 Hz = 10 ms
     out  0x40, al               ; Low-Byte
     mov  al, ah
     out  0x40, al               ; High-Byte
@@ -73,14 +71,37 @@ start:
     sti
     cld
 
+    mov bx, disk_dap
+    mov byte [bx], 10h
+    mov byte [bx+1], 0
+    mov word [bx+2], 0x1
+    mov word [bx+4], 0x7E00
+    mov word [bx+6], 0x0000
+    mov dword [bx+8], 0x00000001
+    mov word [bx+12], 0x0000
+    mov word [bx+14], 0x0000
+    mov si, bx
+    mov ah, 42h
+    int 13h
+
+    call serial_init
+    mov al, 'Y'
+    call serial_putc
+    call theProgram
+
+times 510-($-$$) db 0
+dw 0xAA55
+
+theProgram:
+
     mov byte [p1dir], Move.none
     mov byte [p2dir], Move.none
-    mov byte [ballx], Move.plus
-    mov byte [bally], Move.minus
+    mov byte [ballx], Move.minus
+    mov byte [bally], Move.plus
 
     mov word [action + Move.none], .nooperation
-    mov word [action + Move.plus], .plus
-    mov word [action + Move.minus], .minus
+    mov word [action + Move.plus], plus
+    mov word [action + Move.minus], minus
 
     cld                         ; Clear direction flag (increment DI forward)
     xor al, al                  ; AL = 0 (the byte value to write)
@@ -122,11 +143,13 @@ start:
 
     mov bx, playerA
     mov al, 4
-    call .plot
+    call plot
 
     mov bx, playerB
     mov al, 9
-    call .plot
+    call plot
+
+    ; ax muss auf dem zuletzt bearbeiteten tick stehen
 .play:
     hlt                         ; CPU schläft stromsparend bis zum nächsten Interrupt
     cmp  ax, [ticks_20ms]
@@ -134,66 +157,17 @@ start:
     inc ax
     push ax
 
-    mov ah, 0x02
-    int 16h
-    mov cl, al
+    call read_keys
 
-    mov byte [p2dir], 0
-
-    mov bl, K_RSHIFT
-    test cl, bl
-    jz .nobrshift
-    mov byte [p2dir], 1
-.nobrshift:
-
-    mov bl, K_CTRL
-    test cl, bl
-    jz .noctrl
-    mov byte [p2dir], 2
-.noctrl:
-
-    ; player 2 movement? 
-    mov byte al, [p2dir]
-    test al, al
-    ; no movement
-    jz .nop2
-    
-    ; clear position
-    mov bx, playerB
-    mov al, 0
-    call .plot
-
-    mov bx, playerB
-    add bx, 2
-    ; up or down?
-    mov byte al, [p2dir]
-    cmp al, 1
-    jne .p2down
-    
-    ; up
-    mov bx, playerB
-    add bx, 2
-    call .minus
-    jmp .replotB
-
-    ; down
-.p2down:
-    call .plus
-    jmp .replotB
-
-.replotB:
-    mov bx, playerB
-    mov al, 9
-    call .plot
-.nop2:
+    call move_players
 
     ;mov bx, playerA
     ;mov al, 4
-    ;call .plot
+    ;call plot
 
     mov bx, ball
     mov al, 0
-    call .plot
+    call plot
 
     movzx bx, byte [ballx]
     and bx, 7
@@ -219,7 +193,7 @@ start:
 
     mov bx, ball
     mov al, 14
-    call .plot
+    call plot
 
     pop ax
     jmp .play
@@ -228,7 +202,18 @@ start:
     hlt
     jmp .theend
 
-.plot:
+.poweroff:
+
+mov dx, 0x604
+mov ax, 0x2000
+out dx, ax          ; QEMU (neuere Versionen, PIIX4/Q35 ACPI)
+
+.nooperation:
+    xor ax, ax
+    ret
+; plot: BX = Zeiger auf Rect, ES = 0xA000
+; zerstört AX, CX, DI
+plot:
     imul di, [bx + Rect.y], 320
     add di, [bx + Rect.x]
     mov dl, byte [bx + Rect.sizey]
@@ -242,32 +227,29 @@ start:
     jnz .ploop
     ret
 
-.nooperation:
-    xor ax, ax
-    ret
 ; bx: rect
-.plus: 
+plus: 
     mov ax, [bx + Rect.x]
     add ax, STEP
     cmp ax, [bx + Rect.xmax]
-    jge .switchminus
+    jge .switch
     ; sub ax, STEP
     mov [bx + Rect.x], ax
     mov ax, MOVE_NONE
     ret
-.switchminus:
+.switch:
     mov ax, MOVE_MINUS
     ret
 
-.minus: 
+minus: 
     mov ax, [bx + Rect.x]
     cmp ax, [bx + Rect.xmin]
-    jb .switchplus
+    jb .switch
     sub ax, STEP
     mov [bx + Rect.x], ax
     mov ax, MOVE_NONE
     ret
-.switchplus:
+.switch:
     mov ax, MOVE_PLUS
     ret
 
@@ -281,22 +263,69 @@ pit_isr:
     out  0x20, al
     pop  ax
     iret
-
-; %include "serial.inc"
-poweroff:
-
-mov dx, 0x604
-mov ax, 0x2000
-out dx, ax          ; QEMU (neuere Versionen, PIIX4/Q35 ACPI)
-
-; plot: BX = Zeiger auf Rect, ES = 0xA000
-; zerstört AX, CX, DI
     
+    ;; stores result in [p1dir] and [p2dir]
+read_keys:
+    mov ah, 0x02
+    int 16h
+    mov cl, al
+    
+    mov byte [p2dir], 0
 
-times 510-($-$$) db 0
-dw 0xAA55
+    mov bl, K_RSHIFT
+    test cl, bl
+    jz .nobrshift
+    mov byte [p2dir], 1
+  .nobrshift:
 
-absolute 0x7E00             ; nur Adressen, keine Bytes im Image
+    mov bl, K_CTRL
+    test cl, bl
+    jz .noctrl
+    mov byte [p2dir], 2
+  .noctrl:
+    ret
+
+move_players:
+    ; player 2 movement? 
+    mov byte al, [p2dir]
+    test al, al
+    ; no movement
+    jz .nop2
+    
+    ; clear position
+    mov bx, playerB
+    mov al, 0
+    call plot
+
+    mov bx, playerB
+    add bx, 2
+    ; up or down?
+    mov byte al, [p2dir]
+    cmp al, 1
+    jne .p2down
+    
+    ; up
+    mov bx, playerB
+    add bx, 2
+    call minus
+    jmp .replotB
+
+    ; down
+  .p2down:
+    call plus
+    jmp .replotB
+
+  .replotB:
+    mov bx, playerB
+    mov al, 9
+    call plot
+  .nop2:
+  ret
+
+%include "serial.inc"
+
+times 1024-($-$$) db 0
+absolute 0x8A00             ; nur Adressen, keine Bytes im Image
 playerA : resb Rect_size
 playerB : resb Rect_size
 ball    : resb Rect_size 
@@ -308,3 +337,4 @@ ballx : resb 1
 bally : resb 1
 p1dir : resb 1
 p2dir : resb 1
+disk_dap : resb 16
