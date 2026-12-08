@@ -76,6 +76,8 @@ start:
     mov ah, 42h
     int 13h
 
+    call sound_off
+    mov byte [snd], 0
     call serial_init
     mov al, 'Y'
     call serial_putc
@@ -124,7 +126,7 @@ theProgram:
     ;mov byte [playerA + Rect.sizey], HEIGHT
     mov byte [playerA + Rect.sizey], 200-8
     ;mov word [playerA + Rect.xmin], STEP
-    mov word [playerA + Rect.ymin], 8+STEP
+    mov word [playerA + Rect.ymin], 8+2*STEP
     ; mov word [playerA + Rect.xmax], 0
     mov word [playerA + Rect.ymax], 2
     ;mov word [playerA + Rect.ymax], 200-HEIGHT
@@ -134,7 +136,7 @@ theProgram:
     mov byte [playerB + Rect.sizex], WIDTH
     mov byte [playerB + Rect.sizey], HEIGHT
     ;mov word [playerB + Rect.xmin], 320-WIDTH
-    mov word [playerB + Rect.ymin], 8+STEP
+    mov word [playerB + Rect.ymin], 8+2*STEP
     ;mov word [playerB + Rect.xmax], 320-WIDTH
     mov word [playerB + Rect.ymax], 201-HEIGHT
 
@@ -170,9 +172,16 @@ theProgram:
     hlt
     cmp ax, [0x046C]
     je .tick                 ; CPU schläft stromsparend bis zum nächsten Interrupt
-    inc ax
-    push ax
 
+    mov al, [snd]
+    test al,al
+    jz .noopsnd
+    dec al
+    mov [snd], al
+    jnz .noopsnd
+    call sound_off
+
+    .noopsnd:
     call read_keys
 
     call move_players
@@ -197,19 +206,28 @@ theProgram:
     add bx, BSIZE
     cmp ax, bx
     ja .clash2
-    jmp .nocheck
+    jmp .noclash
 
   .clash1:
     inc byte [lostB]
+    mov byte [snd], 5
+    mov ax, 0x1530
+    call sound_on
     jmp .showpoints
 
   .clash2:
     inc byte [lostB]
+    mov byte [snd], 5
+    mov ax, 0x1530
+    call sound_on
     jmp .showpoints
 
-    .leftcheck:
-    .showpoints:
+    jmp .noclash
 
+    .leftcheck:
+    jmp .noclash
+
+    .showpoints:
     mov ah, 0x02            ; Funktion: Set Cursor Position
     xor bh, bh              ; Videoseite 0
     xor dh, dh              ; DH = Zeile 0
@@ -226,7 +244,12 @@ theProgram:
     call pointplot
     call pointplot
     call pointplot
+    jmp .nocheck
 
+  .noclash:
+    mov ax, 0x0A98
+    mov byte [snd], 3
+    call sound_on
   .nocheck:
     ; Punkte Darstellen;
     ; 1. Cursor auf Zeile 0, Spalte 30 setzen
@@ -354,10 +377,12 @@ move_players:
     mov bx, playerB
     add bx, 2
     call minus
+    call minus
     jmp .replotB
 
     ; down
   .p2down:
+    call plus
     call plus
     jmp .replotB
 
@@ -381,7 +406,6 @@ move_ball:
     call ax
     test ax,ax
     jz .nobordery
-    ; todo Randcheck
     mov byte [bally], al
 
   .nobordery:
@@ -417,6 +441,35 @@ aythere:
     int 0x16        ; Tastatur-BIOS-Interrupt auslösen
     ret
 
+; Input: AX = Frequenz-Teiler (1193180 / gewünschte Frequenz in Hz)
+; Beispiele:
+;   ~440 Hz (A4, Wand-Treffer)  -> AX = 2712
+;   ~880 Hz (A5, Schläger)      -> AX = 1356
+;   ~220 Hz (A3, Punkt/Verlust) -> AX = 5424
+
+sound_on:
+    push ax
+    mov al, 0xB6            ; PIT Kanal 2, LSB+MSB, Rechteckwelle (Mode 3)
+    out 0x43, al
+    out 0x80, al
+    pop ax
+    out 0x42, al            ; Low-Byte des Frequenz-Teilers senden
+    out 0x80, al
+    mov al, ah
+    out 0x42, al            ; High-Byte des Frequenz-Teilers senden
+    out 0x80, al
+
+    in al, 0x61             ; Aktuellen Zustand von Port 61h lesen
+    or al, 0x03             ; Bits 0 und 1 setzen (Timer 2 Gate + Speaker an)
+    out 0x61, al
+    ret
+
+sound_off:
+    in al, 0x61
+    and al, 0xFC            ; Bits 0 und 1 löschen (Speaker aus)
+    out 0x61, al
+    ret
+
 times 2048-($-$$) db 0
 absolute 0x8400             ; nur Adressen, keine Bytes im Image
 playerA : resb Rect_size
@@ -433,3 +486,4 @@ p2dir : resb 1
 lostA : resb 1
 lostB : resb 1
 disk_dap : resb 16
+snd : resb 1
