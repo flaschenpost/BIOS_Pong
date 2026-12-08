@@ -4,8 +4,9 @@ bits 16
 %define COM1 0x3F8
 %define STEP 2
 %define WIDTH 4
-%define HEIGHT 40
+%define HEIGHT 30
 %define BSIZE 5
+%define BGCOL 0xC5
 
 %define K_RSHIFT 1
 %define K_LSHIFT 2
@@ -37,40 +38,17 @@ start:
     jmp 0x0000:.go          ; normalisiert CS (falls das BIOS 07C0:0000 nutzt)
 .go:
 
-    mov bx, disk_dap
-    mov byte [bx], 10h
-    mov byte [bx+1], 0
-    mov word [bx+2], 0x4
-    mov word [bx+4], 0x7E00
-    mov word [bx+6], 0x0000
-    mov dword [bx+8], 0x00000001
-    mov word [bx+12], 0x0000
-    mov word [bx+14], 0x0000
-    mov si, bx
-    mov ah, 42h
-    int 13h
+    call hellostart
 
     cli
-    ; Alten INT 08h Handler sichern (liegt an 0000:0020h)
-    xor  ax, ax
-    mov  es, ax
-    mov  ax, [es:0x08*4]
-    mov  [old_int08], ax
-    mov  ax, [es:0x08*4 + 2]
-    mov  [old_int08 + 2], ax
+    ;; 70 Hertz
+    mov al, 0x36            ; Kanal 0, Low/High-Byte, Modus 3
+    out 0x43, al
+    mov ax, 0x4295
+    out 0x40, al
+    mov al, ah
+    out 0x40, al
 
-    ; Neuen Handler eintragen
-    mov  word [es:0x08*4], pit_isr
-    mov  [es:0x08*4 + 2], cs
-
-    ; PIT Kanal 0 auf Mode 2 (Rate Generator / Periodisch), Low/High Byte
-    mov  al, 00110100b          ; Kanal 0, Access lo/hi, Mode 2, Binary
-    out  0x43, al
-    ;mov  ax, 11932              ; 1193182 / 50 Hz = 10 ms
-    mov  ax, 23864              ; 1193182 / 50 Hz = 10 ms
-    out  0x40, al               ; Low-Byte
-    mov  al, ah
-    out  0x40, al               ; High-Byte
 
     mov ax, 0x0013      ; Grafikmodus 13h
     int 0x10
@@ -85,12 +63,40 @@ start:
     sti
     cld
 
+    mov bx, disk_dap
+    mov byte [bx], 10h
+    mov byte [bx+1], 0
+    mov word [bx+2], 0x3
+    mov word [bx+4], 0x7E00
+    mov word [bx+6], 0x0000
+    mov dword [bx+8], 0x00000001
+    mov word [bx+12], 0x0000
+    mov word [bx+14], 0x0000
+    mov si, bx
+    mov ah, 42h
+    int 13h
 
     call serial_init
     mov al, 'Y'
     call serial_putc
     call theProgram
 
+hellostart:
+    push bx
+    mov ah, 0x0E    ; Funktion 0x0E: Zeichen im Teletype-Modus ausgeben
+    mov al, ' '     ; Auszugebendes ASCII-Zeichen
+    int 0x10        ; Video-BIOS-Interrupt auslösen
+    mov ah, 0x0E    ; Funktion 0x0E: Zeichen im Teletype-Modus ausgeben
+    mov al, '2'     ; Auszugebendes ASCII-Zeichen
+    int 0x10        ; Video-BIOS-Interrupt auslösen
+    mov ah, 0x0E    ; Funktion 0x0E: Zeichen im Teletype-Modus ausgeben
+    mov al, 'C'     ; Auszugebendes ASCII-Zeichen
+    int 0x10        ; Video-BIOS-Interrupt auslösen
+
+    mov ah, 0x00    ; Funktion 0x00: Auf Tastendruck warten (blockierend)
+    int 0x16        ; Tastatur-BIOS-Interrupt auslösen
+    pop bx
+    ret
 times 510-($-$$) db 0
 dw 0xAA55
 
@@ -113,12 +119,12 @@ theProgram:
     rep stosb                   ; Write AL to [ES:DI] CX times
 
     ; mov word [playerA + Rect.x], 0
-    ; mov word [playerA + Rect.y], 0
+    mov word [playerA + Rect.y], 8
     mov byte [playerA + Rect.sizex], WIDTH
     ;mov byte [playerA + Rect.sizey], HEIGHT
-    mov byte [playerA + Rect.sizey], 200
+    mov byte [playerA + Rect.sizey], 200-8
     ;mov word [playerA + Rect.xmin], STEP
-    mov word [playerA + Rect.ymin], STEP
+    mov word [playerA + Rect.ymin], 8+STEP
     ; mov word [playerA + Rect.xmax], 0
     mov word [playerA + Rect.ymax], 2
     ;mov word [playerA + Rect.ymax], 200-HEIGHT
@@ -128,7 +134,7 @@ theProgram:
     mov byte [playerB + Rect.sizex], WIDTH
     mov byte [playerB + Rect.sizey], HEIGHT
     ;mov word [playerB + Rect.xmin], 320-WIDTH
-    mov word [playerB + Rect.ymin], STEP
+    mov word [playerB + Rect.ymin], 8+STEP
     ;mov word [playerB + Rect.xmax], 320-WIDTH
     mov word [playerB + Rect.ymax], 201-HEIGHT
 
@@ -137,11 +143,17 @@ theProgram:
     mov byte [ball + Rect.sizex], BSIZE
     mov byte [ball + Rect.sizey], BSIZE
     mov word [ball + Rect.xmin], WIDTH + STEP
-    mov word [ball + Rect.ymin], STEP
+    mov word [ball + Rect.ymin], 8+STEP
     mov word [ball + Rect.xmax], 320-WIDTH-BSIZE+1
     mov word [ball + Rect.ymax], 200-BSIZE
 
-    mov ax, [ticks_20ms]
+    mov cx, 0xFFFF
+    mov al, BGCOL
+
+    mov di, 8*320
+    sub cx, di
+
+    rep stosb
 
     mov bx, playerA
     mov al, 4
@@ -153,9 +165,11 @@ theProgram:
 
     ; ax muss auf dem zuletzt bearbeiteten tick stehen
 .play:
-    hlt                         ; CPU schläft stromsparend bis zum nächsten Interrupt
-    cmp  ax, [ticks_20ms]
-    jae   .play                  ; Falls ein anderer IRQ (z.B. Tastatur) geweckt hat, weiter warten
+    mov ax, [0x046C]
+.tick:  
+    hlt
+    cmp ax, [0x046C]
+    je .tick                 ; CPU schläft stromsparend bis zum nächsten Interrupt
     inc ax
     push ax
 
@@ -186,25 +200,37 @@ theProgram:
     jmp .nocheck
 
   .clash1:
-    mov al, 'Q'
-    call serial_putc
-    mov al, '1'
-    call serial_putc
-    jmp .nocheck
+    inc byte [lostB]
+    jmp .showpoints
 
   .clash2:
-    mov al, 'Q'
-    call serial_putc
-    mov al, '2'
-    call serial_putc
-    jmp .nocheck
+    inc byte [lostB]
+    jmp .showpoints
 
     .leftcheck:
+    .showpoints:
 
-    call serial_putc
+    mov ah, 0x02            ; Funktion: Set Cursor Position
+    xor bh, bh              ; Videoseite 0
+    xor dh, dh              ; DH = Zeile 0
+    mov dl, 22              ; DL = Spalte 30
+    int 0x10 
+
+    mov bl, 47
+    mov byte cl, [lostB]
+    call pointplot
+    call pointplot
+    call pointplot
+    call pointplot
+    call pointplot
+    call pointplot
+    call pointplot
+    call pointplot
+
   .nocheck:
+    ; Punkte Darstellen;
+    ; 1. Cursor auf Zeile 0, Spalte 30 setzen
 
-    pop ax
     jmp .play
 
 .theend:
@@ -220,6 +246,17 @@ out dx, ax          ; QEMU (neuere Versionen, PIIX4/Q35 ACPI)
 .nooperation:
     xor ax, ax
     ret
+
+pointplot:
+    mov ah, 0x0E
+    mov al, '0'
+    shl cl, 1
+    jnc .draw
+    mov al, 'I'
+    .draw:
+    int 0x10
+    ret
+
 ; plot: BX = Zeiger auf Rect, ES = 0xA000
 ; zerstört AX, CX, DI
 plot:
@@ -303,7 +340,7 @@ move_players:
     
     ; clear position
     mov bx, playerB
-    mov al, 0
+    mov al, BGCOL
     call plot
 
     mov bx, playerB
@@ -333,7 +370,7 @@ move_players:
 
 move_ball:
     mov bx, ball
-    mov al, 0
+    mov al, BGCOL
     call plot
 
     movzx bx, byte [bally]
@@ -366,9 +403,22 @@ move_ball:
     ret
 
 %include "serial.inc"
+aythere:
+    mov ah, 0x0E    ; Funktion 0x0E: Zeichen im Teletype-Modus ausgeben
+    mov al, ' '     ; Auszugebendes ASCII-Zeichen
+    int 0x10        ; Video-BIOS-Interrupt auslösen
+    mov ah, 0x0E    ; Funktion 0x0E: Zeichen im Teletype-Modus ausgeben
+    mov al, 'Y'     ; Auszugebendes ASCII-Zeichen
+    int 0x10        ; Video-BIOS-Interrupt auslösen
+    mov ah, 0x0E    ; Funktion 0x0E: Zeichen im Teletype-Modus ausgeben
+    mov al, 'A'     ; Auszugebendes ASCII-Zeichen
+    int 0x10        ; Video-BIOS-Interrupt auslösen
+    mov ah, 0x00    ; Funktion 0x00: Auf Tastendruck warten (blockierend)
+    int 0x16        ; Tastatur-BIOS-Interrupt auslösen
+    ret
 
 times 2048-($-$$) db 0
-absolute 0x8A00             ; nur Adressen, keine Bytes im Image
+absolute 0x8400             ; nur Adressen, keine Bytes im Image
 playerA : resb Rect_size
 playerB : resb Rect_size
 ball    : resb Rect_size 
