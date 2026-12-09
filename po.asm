@@ -2,11 +2,14 @@ org 0x7C00
 bits 16
 
 %define COM1 0x3F8
-%define STEP 2
-%define WIDTH 4
-%define HEIGHT 30
+%define STEP 1
+%define WIDTH 6
+%define HEIGHT 25
 %define BSIZE 5
 %define BGCOL 0xC5
+%define PACOL 4
+%define PBCOL 9
+%define BACOL 0xC5
 
 %define K_RSHIFT 1
 %define K_LSHIFT 2
@@ -45,6 +48,7 @@ start:
     mov al, 0x36            ; Kanal 0, Low/High-Byte, Modus 3
     out 0x43, al
     mov ax, 0x4295
+    shr ax, 1
     out 0x40, al
     mov al, ah
     out 0x40, al
@@ -89,10 +93,10 @@ hellostart:
     mov al, ' '     ; Auszugebendes ASCII-Zeichen
     int 0x10        ; Video-BIOS-Interrupt auslösen
     mov ah, 0x0E    ; Funktion 0x0E: Zeichen im Teletype-Modus ausgeben
-    mov al, '2'     ; Auszugebendes ASCII-Zeichen
+    mov al, 'H'     ; Auszugebendes ASCII-Zeichen
     int 0x10        ; Video-BIOS-Interrupt auslösen
     mov ah, 0x0E    ; Funktion 0x0E: Zeichen im Teletype-Modus ausgeben
-    mov al, 'C'     ; Auszugebendes ASCII-Zeichen
+    mov al, 'I'     ; Auszugebendes ASCII-Zeichen
     int 0x10        ; Video-BIOS-Interrupt auslösen
 
     mov ah, 0x00    ; Funktion 0x00: Auf Tastendruck warten (blockierend)
@@ -106,8 +110,8 @@ theProgram:
 
     mov byte [p1dir], Move.none
     mov byte [p2dir], Move.none
-    mov byte [ballx], Move.minus
-    mov byte [bally], Move.plus
+    mov byte [ballx], Move.plus
+    mov byte [bally], Move.minus
 
     mov word [action + Move.none], .nooperation
     mov word [action + Move.plus], plus
@@ -126,7 +130,7 @@ theProgram:
     ;mov byte [playerA + Rect.sizey], HEIGHT
     mov byte [playerA + Rect.sizey], 200-8
     ;mov word [playerA + Rect.xmin], STEP
-    mov word [playerA + Rect.ymin], 8+2*STEP
+    mov word [playerA + Rect.ymin], 8+STEP
     ; mov word [playerA + Rect.xmax], 0
     mov word [playerA + Rect.ymax], 2
     ;mov word [playerA + Rect.ymax], 200-HEIGHT
@@ -136,11 +140,11 @@ theProgram:
     mov byte [playerB + Rect.sizex], WIDTH
     mov byte [playerB + Rect.sizey], HEIGHT
     ;mov word [playerB + Rect.xmin], 320-WIDTH
-    mov word [playerB + Rect.ymin], 8+2*STEP
+    mov word [playerB + Rect.ymin], 8+STEP
     ;mov word [playerB + Rect.xmax], 320-WIDTH
     mov word [playerB + Rect.ymax], 201-HEIGHT
 
-    mov word [ball + Rect.x], 260
+    mov word [ball + Rect.x], 160
     mov word [ball + Rect.y], 50
     mov byte [ball + Rect.sizex], BSIZE
     mov byte [ball + Rect.sizey], BSIZE
@@ -158,11 +162,11 @@ theProgram:
     rep stosb
 
     mov bx, playerA
-    mov al, 4
+    mov al, PACOL
     call plot
 
     mov bx, playerB
-    mov al, 9
+    mov al, PBCOL
     call plot
 
     ; ax muss auf dem zuletzt bearbeiteten tick stehen
@@ -182,6 +186,41 @@ theProgram:
     call sound_off
 
     .noopsnd:
+
+    mov al, [rstart]
+    test al, al
+    jz .nooprstart
+    dec al
+    mov [rstart], al
+    jnz .norstart
+    
+    mov bx, ball
+    mov al, BGCOL
+    call plot
+
+    in al, 0x40
+
+    mov byte [ballx], Move.minus
+    test al, 4
+    jz .rstartright
+    mov byte [ballx], Move.plus
+    .rstartright:
+    mov ah, 200
+    mul ah
+    mov al, ah
+    xor ah, ah
+    mov bx, ball
+    mov word [bx + Rect.y], ax
+    mov word [bx + Rect.x], 160
+    mov al, 14
+
+    .norstart:
+    mov bx, ball
+    call plot
+    
+    jmp .play
+
+    .nooprstart:
     call read_keys
 
     call move_players
@@ -200,25 +239,29 @@ theProgram:
 
     add ax, HEIGHT
     cmp bx, ax
-    ja .clash1
+    jae .clash1
     sub ax, HEIGHT
 
     add bx, BSIZE
     cmp ax, bx
-    ja .clash2
+    jae .clash2
     jmp .noclash
 
   .clash1:
     inc byte [lostB]
     mov byte [snd], 5
-    mov ax, 0x1530
+    mov byte [rstart], 175
+    ;mov ax, 0x1530
+    mov ax, 0x5D6
     call sound_on
     jmp .showpoints
 
   .clash2:
     inc byte [lostB]
     mov byte [snd], 5
-    mov ax, 0x1530
+    mov byte [rstart], 175
+    ;mov ax, 0x1530
+    mov ax, 0x5D6
     call sound_on
     jmp .showpoints
 
@@ -388,7 +431,7 @@ move_players:
 
   .replotB:
     mov bx, playerB
-    mov al, 9
+    mov al, PBCOL
     call plot
   .nop2:
   ret
@@ -487,3 +530,4 @@ lostA : resb 1
 lostB : resb 1
 disk_dap : resb 16
 snd : resb 1
+rstart : resb 1
